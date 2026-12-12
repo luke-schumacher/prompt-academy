@@ -1,89 +1,64 @@
 /**
- * Netlify Function: Analytics Logger
+ * Netlify Function: log-analytics
  *
- * Receives and logs analytics events from the game.
- * Currently logs to Netlify function logs (visible in Netlify dashboard).
- * Future: Can be extended to send to database (MongoDB, Supabase, etc.)
+ * Receives gameplay events from the game and writes them to the function log
+ * (Netlify dashboard → Logs → Functions). Accepts either one event
+ *   { type, sessionId, timestamp, data }
+ * or a batch sent when the page is hidden
+ *   { sessionId, sessionStart, sessionEnd, totalEvents, events: [...] }
+ *
+ * To keep the data somewhere permanent later, replace `record()` with a
+ * database insert.
  */
 
-exports.handler = async (event) => {
-  // Only accept POST requests
-  if (event.httpMethod !== 'POST') {
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_EVENTS = 200;
+
+const json = (statusCode, body) => ({
+    statusCode,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    body: JSON.stringify(body),
+});
+
+const iso = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : null);
+
+function clean(event) {
     return {
-      statusCode: 405,
-      body: JSON.stringify({ error: 'Method Not Allowed' })
+        type: String(event?.type || 'unknown').slice(0, 60),
+        timestamp: iso(event?.timestamp),
+        data: event?.data && typeof event.data === 'object' ? event.data : {},
     };
-  }
+}
 
-  try {
-    const logData = JSON.parse(event.body);
+function record(label, payload) {
+    console.log(label, JSON.stringify(payload));
+}
 
-    // Determine if this is a single event or batch
-    const isBatch = logData.events && Array.isArray(logData.events);
+exports.handler = async (request) => {
+    if (request.httpMethod !== 'POST') return json(405, { error: 'method_not_allowed' });
+    const raw = request.isBase64Encoded ? Buffer.from(request.body || '', 'base64').toString('utf8') : request.body || '';
+    if (raw.length > MAX_BODY_BYTES) return json(413, { error: 'too_large' });
 
-    if (isBatch) {
-      // Batch logging (session summary)
-      console.log('[ANALYTICS BATCH]', JSON.stringify({
-        sessionId: logData.sessionId,
-        sessionStart: new Date(logData.sessionStart).toISOString(),
-        sessionEnd: new Date(logData.sessionEnd).toISOString(),
-        duration: logData.sessionEnd - logData.sessionStart,
-        totalEvents: logData.totalEvents,
-        eventTypes: logData.events.map(e => e.type)
-      }, null, 2));
-
-      // Log each event in the batch
-      logData.events.forEach((event, index) => {
-        console.log(`[ANALYTICS EVENT ${index + 1}/${logData.totalEvents}]`, JSON.stringify({
-          type: event.type,
-          timestamp: new Date(event.timestamp).toISOString(),
-          data: event.data
-        }, null, 2));
-      });
-    } else {
-      // Single event logging
-      console.log('[ANALYTICS EVENT]', JSON.stringify({
-        type: logData.type,
-        sessionId: logData.sessionId,
-        timestamp: new Date(logData.timestamp).toISOString(),
-        data: logData.data
-      }, null, 2));
+    let body;
+    try {
+        body = JSON.parse(raw);
+    } catch {
+        return json(400, { error: 'bad_json' });
     }
 
-    // Future: Send to database
-    // await saveToDatabase(logData);
-    // Example for MongoDB:
-    // const { MongoClient } = require('mongodb');
-    // const client = await MongoClient.connect(process.env.MONGODB_URI);
-    // const db = client.db('ai-behavior-lab');
-    // await db.collection('analytics').insertOne({
-    //   ...logData,
-    //   receivedAt: new Date()
-    // });
-    // await client.close();
-
-    return {
-      statusCode: 200,
-      headers: {
-        'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': '*', // Enable CORS
-        'Access-Control-Allow-Headers': 'Content-Type'
-      },
-      body: JSON.stringify({ success: true })
-    };
-  } catch (error) {
-    console.error('[ANALYTICS ERROR]', error);
-
-    return {
-      statusCode: 500,
-      headers: {
-        'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': '*'
-      },
-      body: JSON.stringify({
-        error: 'Logging failed',
-        message: error.message
-      })
-    };
-  }
+    const sessionId = String(body?.sessionId || 'unknown').slice(0, 80);
+    if (Array.isArray(body?.events)) {
+        const events = body.events.slice(0, MAX_EVENTS).map(clean);
+        record('[ANALYTICS BATCH]', {
+            sessionId,
+            sessionStart: iso(body.sessionStart),
+            sessionEnd: iso(body.sessionEnd),
+            durationMs: Number.isFinite(body.sessionEnd - body.sessionStart) ? body.sessionEnd - body.sessionStart : null,
+            count: events.length,
+            events,
+        });
+    } else {
+        record('[ANALYTICS EVENT]', { sessionId, ...clean(body) });
+    }
+    return json(200, { success: true });
 };

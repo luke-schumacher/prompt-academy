@@ -1,5 +1,11 @@
 {
-  "devDependencies": {
-    "cross-env": "^10.1.0"
+  "name": "ai-academy",
+  "private": true,
+  "description": "AI Academy: a pixel-art game about how system prompts shape AI behaviour.",
+  "scripts": {
+    "dev": "node dev-server.js"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }
