@@ -7,11 +7,18 @@
  * prompts live here, so this endpoint is not an open AI proxy.
  *
  * Works with any OpenAI-compatible chat completions API. Set in Netlify
- * (Site configuration → Environment variables):
- *   LLM_API_BASE    e.g. https://example.org/api/v1   (the part before /chat/completions)
- *   LLM_API_KEY     one key, or LLM_API_KEYS="key1,key2" to rotate several
- *   LLM_MODEL       the model name your provider expects
- *   LLM_MAX_TOKENS  optional, default 120 (raise it for "thinking" models)
+ * (Project configuration → Environment variables):
+ *   LLM_API_BASE     e.g. https://example.org/api/v1   (the part before /chat/completions)
+ *   LLM_API_KEY      one key, or LLM_API_KEYS="key1,key2" to rotate several
+ *   LLM_MODEL        the model ID, or "primary,backup" to fall back to a second
+ *                    model when the first one errors, is slow or answers nothing
+ *   LLM_REASONING_EFFORT  optional, e.g. "none" or "low" for models that think
+ *                    before answering (dropped automatically if a model rejects it)
+ *   LLM_EXTRA_BODY   optional JSON merged into every request, for provider-specific
+ *                    switches (also dropped automatically if a model rejects it)
+ *   LLM_MAX_TOKENS   optional, default 120 (raise it for "thinking" models)
+ *   AI_RATE_LIMIT_PER_MIN  optional, default 150 lines per minute per IP
+ *                    (a whole class shares one school IP)
  * The old GROQ_API_KEY_1..3 variables still work as a fallback.
  *
  * If nothing is configured it answers 503 and the game quietly uses its
@@ -19,8 +26,10 @@
  */
 
 const MAX_BODY_BYTES = 4096;
-const TIMEOUT_MS = 6500; // the browser gives up after 8s
-const RATE_LIMIT = { windowMs: 60 * 1000, max: 40 };
+const TIME_BUDGET_MS = 7000; // the browser gives up after 8s
+const PRIMARY_MS = 4500; // with a backup model, the first one gets this long...
+const BACKUP_MS = 2500; // ...so the backup still has this long
+const RATE_LIMIT = { windowMs: 60 * 1000, max: Number.parseInt(process.env.AI_RATE_LIMIT_PER_MIN, 10) || 150 };
 
 // --------------------------------------------------------------- prompts
 
@@ -170,53 +179,121 @@ function rateLimited(ip) {
 
 // ------------------------------------------------------------- provider
 
+const list = (value) =>
+    String(value || '')
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+
 function providerConfig() {
     const maxTokens = Number.parseInt(process.env.LLM_MAX_TOKENS, 10) || 120;
     const base = (process.env.LLM_API_BASE || '').trim().replace(/\/+$/, '');
-    const model = (process.env.LLM_MODEL || '').trim();
-    const keys = (process.env.LLM_API_KEYS || process.env.LLM_API_KEY || '')
-        .split(',')
-        .map((k) => k.trim())
-        .filter(Boolean);
-    if (base && model) return { base, model, keys, maxTokens };
+    const models = list(process.env.LLM_MODEL);
+    const keys = list(process.env.LLM_API_KEYS || process.env.LLM_API_KEY);
+
+    const extra = {};
+    const effort = (process.env.LLM_REASONING_EFFORT || '').trim();
+    if (effort) extra.reasoning_effort = effort;
+    if (process.env.LLM_EXTRA_BODY) {
+        try {
+            Object.assign(extra, JSON.parse(process.env.LLM_EXTRA_BODY));
+        } catch {
+            console.error('[ai-dialogue] LLM_EXTRA_BODY is not valid JSON, ignoring it');
+        }
+    }
+
+    if (base && models.length) return { base, models, keys, maxTokens, extra };
 
     // Legacy fallback: the Groq keys from the previous version.
     const groq = [process.env.GROQ_API_KEY_1, process.env.GROQ_API_KEY_2, process.env.GROQ_API_KEY_3].filter(Boolean);
-    if (groq.length) return { base: 'https://api.groq.com/openai/v1', model: model || 'llama-3.1-8b-instant', keys: groq, maxTokens };
+    if (groq.length) return { base: 'https://api.groq.com/openai/v1', models: models.length ? models : ['llama-3.1-8b-instant'], keys: groq, maxTokens, extra };
     return null;
 }
 
-async function complete(cfg, messages) {
-    const deadline = Date.now() + TIMEOUT_MS;
+// Models that answered 400 to the extra settings. Remembered while this
+// function instance stays warm, so we don't pay for the retry every time.
+const rejectsExtra = new Set();
+
+/** The start of an error response, with any key that might be echoed back blanked out. */
+async function errorDetail(res, keys) {
+    let text = await res.text().catch(() => '');
+    for (const key of keys) if (key) text = text.split(key).join('***');
+    text = text.replace(/\s+/g, ' ').trim().slice(0, 200);
+    return `HTTP ${res.status}${text ? ` ${text}` : ''}`;
+}
+
+/** Ask one model, rotating through the keys. Returns the raw reply text. */
+async function askModel(cfg, model, messages, deadline) {
     const keys = cfg.keys.length ? cfg.keys : [null];
     const start = Math.floor(Math.random() * keys.length);
     let lastError = 'no attempt';
 
-    for (let i = 0; i < keys.length && Date.now() < deadline - 500; i++) {
+    for (let i = 0; i < keys.length && Date.now() < deadline - 300; i++) {
         const key = keys[(start + i) % keys.length];
+        const useExtra = Object.keys(cfg.extra).length > 0 && !rejectsExtra.has(model);
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), deadline - Date.now());
         try {
             const res = await fetch(`${cfg.base}/chat/completions`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-                body: JSON.stringify({ model: cfg.model, messages, max_tokens: cfg.maxTokens, temperature: 0.8 }),
+                body: JSON.stringify({ model, messages, max_tokens: cfg.maxTokens, temperature: 0.8, ...(useExtra ? cfg.extra : {}) }),
                 signal: ctrl.signal,
             });
             if (res.ok) {
                 const data = await res.json();
-                return data?.choices?.[0]?.message?.content ?? '';
+                const choice = data?.choices?.[0];
+                const content = choice?.message?.content ?? '';
+                if (!content.trim() && choice?.finish_reason === 'length') throw new Error('ran out of tokens before answering (raise LLM_MAX_TOKENS or lower the reasoning effort)');
+                return content;
             }
-            lastError = `HTTP ${res.status}`;
+            lastError = await errorDetail(res, cfg.keys);
+            if (res.status === 400 && useExtra) {
+                // Probably doesn't understand reasoning_effort / LLM_EXTRA_BODY: same key again without them.
+                rejectsExtra.add(model);
+                console.warn(`[ai-dialogue] ${model} rejected the extra settings, sending without them from now on. ${lastError}`);
+                i -= 1;
+                continue;
+            }
             // Bad key, quota or provider trouble: try the next key. Anything else won't get better.
             if (![401, 403, 429].includes(res.status) && res.status < 500) break;
         } catch (err) {
-            lastError = err.name === 'AbortError' ? 'timeout' : err.message;
+            if (err.name === 'AbortError') {
+                lastError = 'timeout';
+                break; // no time left for this model
+            }
+            lastError = err.message;
+            if (lastError.startsWith('ran out of tokens')) break;
         } finally {
             clearTimeout(timer);
         }
     }
     throw new Error(lastError);
+}
+
+/**
+ * Get one usable line, trying each model in LLM_MODEL in order.
+ * Returns { text, model, problems } or throws with every model's problem.
+ */
+async function complete(cfg, messages, maxChars) {
+    const deadline = Date.now() + TIME_BUDGET_MS;
+    const problems = [];
+
+    for (let m = 0; m < cfg.models.length; m++) {
+        const model = cfg.models[m];
+        const left = deadline - Date.now();
+        if (left < 800) break;
+        const isLast = m === cfg.models.length - 1;
+        const share = isLast ? left : Math.max(1000, Math.min(PRIMARY_MS, left - BACKUP_MS));
+        try {
+            const text = cleanLine(await askModel(cfg, model, messages, Date.now() + share), maxChars);
+            if (text) return { text, model, problems };
+            problems.push(`${model}: empty reply`);
+        } catch (err) {
+            problems.push(`${model}: ${err.message}`);
+        }
+    }
+    throw new Error(problems.join(' | ') || 'no time left');
 }
 
 /** Tidy the model's reply into one clean line, or return null if it is unusable. */
@@ -277,18 +354,21 @@ exports.handler = async (request) => {
         .join('\n\n');
 
     try {
-        const raw = await complete(cfg, [
-            { role: 'system', content: system },
-            { role: 'user', content: spec.task(vars) },
-        ]);
-        const text = cleanLine(raw, sentences > 1 ? 260 : 200);
-        if (!text) return json(502, { error: 'empty_reply' });
+        const { text, model, problems } = await complete(
+            cfg,
+            [
+                { role: 'system', content: system },
+                { role: 'user', content: spec.task(vars) },
+            ],
+            sentences > 1 ? 260 : 200
+        );
+        if (problems.length) console.warn('[ai-dialogue]', input.event, `answered by ${model} after:`, problems.join(' | '));
         return json(200, { text });
     } catch (err) {
-        console.error('[ai-dialogue]', input.event, err.message);
+        console.error('[ai-dialogue]', input.event, 'no line:', err.message);
         return json(502, { error: 'upstream_failed' });
     }
 };
 
 // Exposed for local tests.
-exports._internal = { EVENTS, cleanLine, readVars, readRecent, providerConfig };
+exports._internal = { EVENTS, cleanLine, readVars, readRecent, providerConfig, complete };

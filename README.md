@@ -31,6 +31,10 @@ node dev-server.js        # or: npm run dev
 Then open http://localhost:8888. To get AI lines locally, copy `.env.example`
 to `.env` and fill it in.
 
+To pick models, `node scripts/try-models.js` lists the models your key can use,
+and `node scripts/try-models.js MODEL_A MODEL_B` plays every AI line with each
+one and shows how long it took.
+
 Useful URL flags:
 
 | Flag | What it does |
@@ -43,15 +47,20 @@ Useful URL flags:
 ### Deploying (Netlify)
 
 `netlify.toml` already points Netlify at `V2.0/` (the site) and
-`netlify/functions/` (the server code). In **Site configuration → Environment
+`netlify/functions/` (the server code). In **Project configuration → Environment
 variables**, set:
 
 | Variable | Example | Notes |
 | --- | --- | --- |
 | `LLM_API_BASE` | `https://your-provider.example/v1` | The part before `/chat/completions` |
 | `LLM_API_KEY` | `sk-...` | Or `LLM_API_KEYS=key1,key2` to rotate several keys |
-| `LLM_MODEL` | provider's model name | |
+| `LLM_MODEL` | `model-a,model-b` | The model ID; a second one after a comma is a backup, used when the first errors, is slow or answers nothing |
+| `LLM_REASONING_EFFORT` | `none` | Optional; for models that "think" first. Dropped automatically if a model rejects it |
+| `LLM_EXTRA_BODY` | `{"chat_template_kwargs":{"enable_thinking":false}}` | Optional; provider-specific JSON added to each request |
 | `LLM_MAX_TOKENS` | `120` | Optional; raise it for "thinking" models |
+| `AI_RATE_LIMIT_PER_MIN` | `150` | Optional; lines per minute per IP. A whole class shares one school IP |
+
+Changed variables only take effect after the next deploy.
 
 Any OpenAI-compatible chat completions API works (university or NRW AI
 services, OpenRouter, Groq, a local Ollama...). The old `GROQ_API_KEY_1..3`
@@ -78,6 +87,7 @@ netlify/functions/
   ai-dialogue.js                writes Ratio's and GARY's lines
   log-analytics.js              logs gameplay events
 dev-server.js                   local server for the site and functions
+scripts/try-models.js           compare AI models before choosing one
 ```
 
 Progress is saved in the browser (`localStorage`, key `promptAcademy.save.v2`)

@@ -23,14 +23,7 @@ const TYPES = {
     '.pdf': 'application/pdf',
 };
 
-// Minimal .env loader (KEY=value lines, # comments).
-const envFile = path.join(__dirname, '.env');
-if (fs.existsSync(envFile)) {
-    for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
-        const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
-        if (m && !line.trim().startsWith('#') && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
-    }
-}
+require('./scripts/env')();
 
 async function runFunction(name, req, res) {
     const file = path.join(FUNCTIONS, `${name}.js`);
