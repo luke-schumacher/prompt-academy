@@ -1,0 +1,237 @@
+:root {
+    --cyan: #00ffff;
+    --ink: #f0f0f0;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    height: 100%;
+    margin: 0;
+}
+
+body {
+    background: radial-gradient(ellipse at top, #24242f 0%, #131318 55%, #0b0b0f 100%);
+    color: var(--ink);
+    font-family: 'Roboto Mono', monospace;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    overflow: hidden;
+}
+
+.console {
+    background: linear-gradient(145deg, #3c3c3c, #1e1e1e);
+    border-radius: 30px;
+    padding: 0.9rem 1.5rem 0.8rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.65rem;
+    border: 2px solid #111;
+    box-shadow: inset 0 0 15px rgba(0, 0, 0, 0.7), 0 10px 40px rgba(0, 0, 0, 0.6);
+}
+
+.console-title {
+    margin: 0;
+    color: #aaa;
+    font-size: 1.1rem;
+    font-weight: 700;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+}
+
+/* The game screen keeps a strict 3:2 ratio so pointer coordinates map 1:1. */
+.screen {
+    position: relative;
+    width: min(92vw, calc((100vh - 165px) * 1.5));
+    aspect-ratio: 3 / 2;
+    border: 2px solid #4a4a4a;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #000;
+    container-type: inline-size;
+}
+
+/* Subtle CRT scanlines + vignette. */
+.screen::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+        repeating-linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 3px),
+        radial-gradient(ellipse at center, transparent 62%, rgba(0, 0, 0, 0.32) 100%);
+}
+
+canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    outline: none;
+}
+
+.controls {
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+.controls button {
+    background-color: #333;
+    border: 1px solid #555;
+    color: #eee;
+    padding: 8px 16px;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 0.85rem;
+    cursor: pointer;
+    transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.1s ease;
+}
+
+.controls button:hover {
+    background-color: #444;
+    border-color: #777;
+}
+
+.controls button:active {
+    transform: translateY(1px);
+}
+
+.controls button:focus-visible,
+.replay:focus-visible,
+.survey a:focus-visible {
+    outline: 2px solid var(--cyan);
+    outline-offset: 2px;
+}
+
+.help {
+    margin: 0;
+    font-size: 0.72rem;
+    color: #777;
+}
+
+kbd {
+    display: inline-block;
+    min-width: 1.4em;
+    padding: 0 0.3em;
+    margin: 0 1px;
+    border: 1px solid #555;
+    border-radius: 4px;
+    background: #2a2a2a;
+    color: #bbb;
+    font-family: inherit;
+    font-size: 0.95em;
+    text-align: center;
+}
+
+/* ---------------------------------------------------------------- ending */
+
+.ending-ui {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    animation: ending-in 1s ease 0.4s both;
+}
+
+.ending-ui[hidden] {
+    display: none;
+}
+
+.ending-ui > * {
+    pointer-events: auto;
+}
+
+.survey {
+    position: absolute;
+    left: 50%;
+    top: 49%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.8cqw;
+    text-align: center;
+}
+
+.survey-title {
+    margin: 0;
+    color: var(--cyan);
+    font-size: 1.3cqw;
+    font-weight: 700;
+    text-shadow: 0 0 10px rgba(0, 255, 255, 0.8);
+}
+
+.survey-qr img {
+    display: block;
+    width: 10cqw;
+    height: 10cqw;
+    border-radius: 6px;
+    opacity: 0.9;
+    transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.survey-qr:hover img {
+    opacity: 1;
+    transform: scale(1.04);
+}
+
+.survey-link,
+.replay {
+    font-family: 'Roboto Mono', monospace;
+    color: var(--cyan);
+    background-color: rgba(10, 25, 40, 0.85);
+    border: 2px solid var(--cyan);
+    border-radius: 10px;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.survey-link {
+    font-size: 1cqw;
+    padding: 0.5cqw 1.1cqw;
+    border-width: 1px;
+}
+
+.replay {
+    position: absolute;
+    left: 50%;
+    top: 84%;
+    transform: translateX(-50%);
+    font-size: 1.3cqw;
+    font-weight: 700;
+    letter-spacing: 2px;
+    padding: 0.8cqw 1.8cqw;
+}
+
+.survey-link:hover,
+.replay:hover {
+    background-color: rgba(20, 50, 80, 0.95);
+    box-shadow: 0 0 20px rgba(0, 255, 255, 0.5);
+}
+
+.noscript {
+    color: #ccc;
+}
+
+@keyframes ending-in {
+    from {
+        opacity: 0;
+        transform: translateY(12px);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ending-ui {
+        animation: none;
+    }
+}
